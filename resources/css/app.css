@@ -50,6 +50,8 @@ h1 {
     line-height: 1.05;
 }
 
+.exam-title { font-family: var(--font-sans); }
+
 h2 { font-size: 1.15rem; font-weight: 750; letter-spacing: -.025em; }
 .page-heading { margin-block: .1rem 1.6rem; }
 .page-heading p, .login-intro p { color: var(--muted); margin-top: .65rem; }
@@ -150,10 +152,59 @@ h2 { font-size: 1.15rem; font-weight: 750; letter-spacing: -.025em; }
 .rubric-list li { display: flex; justify-content: space-between; gap: 1rem; padding: .6rem 0; overflow-wrap: anywhere; }
 .rubric-list li + li { border-top: 1px solid var(--border); }
 .rubric-list li strong, .rubric-line span { flex: none; color: var(--brand-dark); font-size: .875rem; }
-.grade-criterion { display: grid; gap: .65rem; padding: .65rem .8rem .8rem; border: 1px solid var(--border); border-radius: .6rem; min-width: 0; }
-.grade-criterion legend { padding-inline: .25rem; font-weight: 700; }
 .result-list li { border-top: 1px solid var(--border); padding-block: .65rem; }
 .result-list li p { margin-top: .25rem; }
+.suggestion-progress {
+    padding: .8rem .9rem;
+    border: 1px solid var(--border);
+    border-radius: .55rem;
+    background: #f1f5ef;
+    font-size: .875rem;
+}
+.suggestion-progress h3 { margin-bottom: .45rem; font-weight: 700; }
+.suggestion-steps { display: grid; gap: .35rem; color: var(--muted); }
+.suggestion-steps li { position: relative; padding-inline-start: 1.2rem; }
+.suggestion-steps li::before {
+    content: '';
+    position: absolute;
+    inset-block-start: .45em;
+    inset-inline-start: .1rem;
+    width: .5rem;
+    height: .5rem;
+    border-radius: 50%;
+    background: #7da69a;
+}
+.suggestion-steps li:last-child { color: var(--brand-dark); }
+.suggestion-steps [aria-current="step"] { font-weight: 650; }
+.suggestion-steps [aria-current="step"]::before {
+    inset-block-start: .3em;
+    inset-inline-start: 0;
+    width: .75rem;
+    height: .75rem;
+    border: 2px solid var(--brand);
+    border-inline-end-color: transparent;
+    background: transparent;
+    animation: suggestion-spin .8s linear infinite;
+}
+.suggestion-completed-at { display: block; margin-top: .45rem; color: var(--muted); font-size: .78rem; }
+
+@keyframes suggestion-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: no-preference) {
+    .suggestion-steps-reveal li:nth-child(n + 2) { animation: suggestion-step-in .2s ease-out both; }
+    .suggestion-steps-reveal li:nth-child(3) { animation-delay: .28s; }
+    .suggestion-steps-reveal li:nth-child(4) { animation-delay: .56s; }
+}
+
+@keyframes suggestion-step-in {
+    from { opacity: 0; transform: translateY(.25rem); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .suggestion-steps [aria-current="step"]::before { animation: none; }
+}
+
 .score { color: var(--brand-dark); font-size: 1.1rem; }
 .score strong { font-family: var(--serif); font-size: 2.95rem; line-height: 1; }
 

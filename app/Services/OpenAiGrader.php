@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Submission;
+use Closure;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use JsonException;
@@ -21,7 +22,7 @@ class OpenAiGrader
         return filled(config('services.openai.key'));
     }
 
-    public function suggest(Submission $submission): ?array
+    public function suggest(Submission $submission, ?Closure $onResponseReceived = null): ?array
     {
         $question = $submission->question;
         $model = config('services.openai.grading_model');
@@ -47,6 +48,8 @@ class OpenAiGrader
             if (! $response->successful()) {
                 return null;
             }
+
+            $onResponseReceived?->__invoke();
 
             $body = $response->json();
             $text = $this->completedText($body);

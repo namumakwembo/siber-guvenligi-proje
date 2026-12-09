@@ -21,31 +21,31 @@ class ReviewSubmission extends Component
     #[Locked]
     public int $submissionId;
 
-    public array $grade = [];
+    #[Locked]
+    public ?string $suggestionFingerprint = null;
 
     public ?string $suggestionNotice = null;
+
+    private bool $revealCompletedSteps = false;
 
     public function mount(Submission $submission): void
     {
         Gate::authorize('review', $submission);
         $this->submissionId = $submission->id;
-
-        foreach ($submission->question->rubric as $criterion) {
-            $this->grade[$criterion['id']] = ['points' => '', 'feedback' => ''];
-        }
     }
 
     public function requestSuggestion(OpenAiGrader $grader): void
     {
         $submission = $this->submission();
         $this->suggestionNotice = null;
+        $this->resetValidation('grade');
 
         if ($submission->published_at || $submission->ai_suggestion) {
             return;
         }
 
         if (! $grader->isConfigured()) {
-            $this->suggestionNotice = 'OpenAI anahtarı yapılandırılmadı. Elle değerlendirmeye devam edebilirsiniz.';
+            $this->suggestionNotice = 'OpenAI anahtarı yapılandırılmadı. Anahtarı ekledikten sonra tekrar deneyin.';
 
             return;
         }
@@ -65,70 +65,52 @@ class ReviewSubmission extends Component
                 return;
             }
 
-            $suggestion = $grader->suggest($submission);
+            $this->streamSuggestionStep(1);
+            $suggestion = $grader->suggest(
+                $submission,
+                fn () => $this->streamSuggestionStep(2),
+            );
 
             if ($suggestion === null) {
-                $this->suggestionNotice = 'Öneri alınamadı. Tekrar deneyebilir veya elle değerlendirmeye devam edebilirsiniz.';
+                $this->suggestionNotice = 'Öneri alınamadı. Tekrar deneyin.';
 
                 return;
             }
 
+            $this->streamSuggestionStep(3);
             $submission->recordSuggestion($suggestion);
+            $this->revealCompletedSteps = true;
         } finally {
             $lock->release();
         }
     }
 
-    public function copySuggestion(): void
+    public function resetSuggestion(): void
     {
-        $submission = $this->submission();
+        $submission = $this->reviewedSubmission();
 
-        if ($submission->published_at || ! $submission->ai_suggestion) {
-            return;
+        if ($submission->ai_suggestion !== null && ! $submission->removeSuggestion()) {
+            $this->reportChangedReview($submission->refresh());
         }
 
-        foreach ($submission->ai_suggestion['criteria'] as $result) {
-            $this->grade[$result['criterion_id']] = ['points' => $result['points'], 'feedback' => $result['feedback']];
-        }
-
-        $this->resetValidation();
-        $this->suggestionNotice = 'Öneri forma aktarıldı. Puanları ve geri bildirimleri düzenleyebilirsiniz.';
+        $this->suggestionNotice = null;
+        $this->resetValidation('grade');
     }
 
     public function publish(): void
     {
-        $submission = $this->submission();
+        $submission = $this->reviewedSubmission();
 
-        if ($submission->published_at) {
-            $this->reportAlreadyPublished();
+        $suggestion = $submission->ai_suggestion;
+
+        if ($suggestion === null) {
+            throw ValidationException::withMessages(['grade' => 'Notu yayımlamadan önce yapay zekâ önerisi alın.']);
         }
 
-        $rubric = $submission->question->rubric;
-        $rules = ['grade' => ['required', 'array:'.implode(',', array_column($rubric, 'id'))]];
-
-        foreach ($rubric as $criterion) {
-            $field = 'grade.'.$criterion['id'];
-            $rules[$field] = ['required', 'array:points,feedback'];
-            $rules[$field.'.points'] = ['required', 'integer', 'between:0,'.$criterion['max_points']];
-            $rules[$field.'.feedback'] = ['required', 'string', 'max:1000'];
-        }
-
-        $data = $this->validate($rules)['grade'];
-        $results = [];
-
-        foreach ($rubric as $criterion) {
-            $id = $criterion['id'];
-            $results[] = [
-                'criterion_id' => $id,
-                'points' => (int) $data[$id]['points'],
-                'feedback' => trim($data[$id]['feedback']),
-            ];
-        }
-
-        $grade = ['criteria' => $results, 'total' => array_sum(array_column($results, 'points'))];
+        $grade = ['criteria' => $suggestion['criteria'], 'total' => $suggestion['total']];
 
         if (! $submission->publish($grade, Auth::user())) {
-            $this->reportAlreadyPublished();
+            $this->reportChangedReview($submission->refresh());
         }
 
         session()->flash('status', 'Not yayımlandı. Öğrenci artık sonucunu görebilir.');
@@ -137,7 +119,24 @@ class ReviewSubmission extends Component
 
     public function render(): View
     {
-        return view('livewire.teacher.review-submission', ['submission' => $this->submission()]);
+        $submission = $this->submission();
+        $this->suggestionFingerprint = $submission->suggestionFingerprint();
+
+        return view('livewire.teacher.review-submission', [
+            'submission' => $submission,
+            'revealCompletedSteps' => $this->revealCompletedSteps,
+        ]);
+    }
+
+    private function streamSuggestionStep(int $activeStep): void
+    {
+        if (! app()->runningInConsole()) {
+            $this->stream(
+                name: 'suggestion-progress',
+                content: view('livewire.teacher.suggestion-steps', ['activeStep' => $activeStep])->render(),
+                replace: true,
+            );
+        }
     }
 
     private function submission(): Submission
@@ -148,8 +147,23 @@ class ReviewSubmission extends Component
         return $submission;
     }
 
-    private function reportAlreadyPublished(): never
+    private function reviewedSubmission(): Submission
     {
-        throw ValidationException::withMessages(['grade' => 'Bu not zaten yayımlandı.']);
+        $submission = $this->submission();
+
+        if ($submission->published_at || $submission->suggestionFingerprint() !== $this->suggestionFingerprint) {
+            $this->reportChangedReview($submission);
+        }
+
+        return $submission;
+    }
+
+    private function reportChangedReview(Submission $submission): never
+    {
+        throw ValidationException::withMessages([
+            'grade' => $submission->published_at
+                ? 'Bu not zaten yayımlandı.'
+                : 'Yapay zekâ sonucu değişti. Güncel sonucu inceleyip tekrar deneyin.',
+        ]);
     }
 }

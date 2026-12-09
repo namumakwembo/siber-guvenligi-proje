@@ -1,7 +1,7 @@
 <x-layouts.app :title="$exam->title">
     <a href="{{ route('teacher.exams.index') }}" class="back-link">← Sınavlarım</a>
     <div class="page-heading split-heading">
-        <h1>{{ $exam->title }}</h1>
+        <h1 class="exam-title">{{ $exam->title }}</h1>
         <span class="pill">{{ $exam->question->maxPoints() }} puan</span>
     </div>
 

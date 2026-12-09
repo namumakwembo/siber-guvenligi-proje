@@ -13,7 +13,6 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
-use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -61,7 +60,7 @@ class GradingFlowTest extends TestCase
         $this->assertGuest();
     }
 
-    public function test_teacher_and_student_complete_manual_grading_flow(): void
+    public function test_teacher_and_student_complete_ai_grading_flow(): void
     {
         $teacher = $this->teacher();
         $student = User::factory()->create();
@@ -102,15 +101,27 @@ class GradingFlowTest extends TestCase
 
         $this->actingAs($teacher);
         $this->get(route('teacher.exams.show', $exam))->assertOk()->assertSee($student->name);
-        $this->get(route('teacher.submissions.review', $submission))->assertOk()->assertSee($submission->answer)
-            ->assertSee('Temel kavramları doğru tanımlar')->assertSee('Terimleri bir örnekle karşılaştırır');
-        $this->grade($submission, '3', '5')->call('publish')->assertHasNoErrors()->assertRedirect();
+        $this->get(route('teacher.submissions.review', $submission))->assertOk()
+            ->assertSee($submission->answer)
+            ->assertSee('Yapay zekâ önerisi al')
+            ->assertDontSee('Notu yayımla');
+
+        config(['services.openai.key' => 'test-key']);
+        Http::preventStrayRequests();
+        Http::fake([self::RESPONSES_URL => Http::response($this->openAiBody([
+            ['criterion_id' => 1, 'points' => 3, 'feedback' => 'Tanım doğru.'],
+            ['criterion_id' => 2, 'points' => 5, 'feedback' => 'Örneği daha ayrıntılı açıklayın.'],
+        ]))]);
+
+        Livewire::test(ReviewSubmission::class, ['submission' => $submission])
+            ->call('requestSuggestion')->assertSee('Notu yayımla')
+            ->call('publish')->assertHasNoErrors()->assertRedirect();
 
         $submission->refresh();
         $this->assertSame($teacher->id, $submission->approved_by);
         $this->assertNotNull($submission->published_at);
         $this->assertSame(8, $submission->final_grade['total']);
-        $this->assertNull($submission->ai_suggestion);
+        $this->assertSame($submission->ai_suggestion['criteria'], $submission->final_grade['criteria']);
 
         $this->actingAs($student)->get(route('student.submissions.show', $submission))->assertOk()
             ->assertSee('Not yayımlandı')
@@ -144,16 +155,17 @@ class GradingFlowTest extends TestCase
         $this->get(route('student.exams.index'))->assertOk()->assertSee('Sınavı yanıtla')->assertDontSee($submission->answer);
     }
 
-    public function test_livewire_rechecks_teacher_ownership_on_publication(): void
+    public function test_livewire_rechecks_teacher_ownership_on_publication_and_reset(): void
     {
         $teacher = $this->teacher();
         $exam = $this->exam($teacher);
         $submission = $this->submission($exam, User::factory()->create());
         $this->actingAs($teacher);
-        $review = $this->grade($submission, '4', '6');
+        $review = Livewire::test(ReviewSubmission::class, ['submission' => $submission]);
 
         $this->actingAs($this->teacher());
         $review->call('publish')->assertStatus(404);
+        $review->call('resetSuggestion')->assertStatus(404);
         $this->assertNull($submission->refresh()->published_at);
     }
 
@@ -196,23 +208,31 @@ class GradingFlowTest extends TestCase
         $this->assertDatabaseCount('exams', 0);
     }
 
-    public function test_publication_checks_each_bound_and_preserves_the_first_approved_grade(): void
+    public function test_publication_requires_an_ai_result_and_preserves_the_first_approved_grade(): void
     {
         $teacher = $this->teacher();
         $submission = $this->submission($this->exam($teacher), User::factory()->create());
         $this->actingAs($teacher);
-        $invalid = $this->grade($submission, '-1', '7');
-        $invalid->call('publish')->assertHasErrors(['grade.1.points' => 'between', 'grade.2.points' => 'between']);
+        $firstReview = Livewire::test(ReviewSubmission::class, ['submission' => $submission]);
+        $firstReview->call('publish')->assertHasErrors(['grade']);
         $this->assertNull($submission->refresh()->published_at);
 
-        $firstReview = $this->grade($submission, '0', '6');
-        $staleReview = $this->grade($submission, '4', '6');
+        config(['services.openai.key' => 'test-key']);
+        Http::preventStrayRequests();
+        Http::fake([self::RESPONSES_URL => Http::response($this->openAiBody([
+            ['criterion_id' => 1, 'points' => 0, 'feedback' => 'Tanım eksik.'],
+            ['criterion_id' => 2, 'points' => 6, 'feedback' => 'Örnek doğru.'],
+        ]))]);
+
+        $firstReview->call('requestSuggestion')->assertHasNoErrors();
+        $staleReview = Livewire::test(ReviewSubmission::class, ['submission' => $submission->refresh()]);
         $firstReview->call('publish')->assertHasNoErrors();
         $staleReview->call('publish')->assertHasErrors(['grade']);
         $this->assertSame(6, $submission->refresh()->final_grade['total']);
+        $this->assertSame(0, $submission->final_grade['criteria'][0]['points']);
     }
 
-    public function test_teacher_can_edit_and_publish_an_ai_grade_while_preserving_the_original(): void
+    public function test_teacher_reviews_and_publishes_the_saved_ai_result_directly(): void
     {
         config(['services.openai.key' => 'test-key']);
         $teacher = $this->teacher();
@@ -228,7 +248,13 @@ class GradingFlowTest extends TestCase
 
         $this->actingAs($teacher);
         $review = Livewire::test(ReviewSubmission::class, ['submission' => $submission])
-            ->call('requestSuggestion')->assertSee('Öneri geri bildirimi.');
+            ->call('requestSuggestion')
+            ->assertSeeText('Öneri kaydedildi.')
+            ->assertSee('Yapay zekâ sonucu')
+            ->assertSeeText('Tanım doğru.')
+            ->assertSeeText('Öneri geri bildirimi.')
+            ->assertSee('Notu yayımla')
+            ->assertDontSee('Öneriyi forma aktar');
         $suggestion = $submission->refresh()->ai_suggestion;
         $this->assertSame(9, $suggestion['total']);
         $this->assertSame([1, 2], array_column($suggestion['criteria'], 'criterion_id'));
@@ -251,16 +277,82 @@ class GradingFlowTest extends TestCase
             return true;
         });
 
-        $review->call('requestSuggestion')->call('copySuggestion')
-            ->assertSet('grade.2.points', 5)
-            ->set('grade.2.points', '3')->set('grade.2.feedback', 'Öğretmenin geri bildirimi.')
+        $this->actingAs($student)->get(route('student.submissions.show', $submission))->assertOk()
+            ->assertSee('Değerlendirme bekleniyor')->assertDontSee('Öneri geri bildirimi.');
+
+        $this->actingAs($teacher)->get(route('teacher.submissions.review', $submission))->assertOk()
+            ->assertSeeText('Öneri kaydedildi.')->assertSeeText('Öneri geri bildirimi.');
+
+        $review->call('requestSuggestion')
             ->call('publish')->assertHasNoErrors()->assertRedirect();
         Http::assertSentCount(1);
         $this->assertSame($suggestion, $submission->refresh()->ai_suggestion);
-        $this->assertSame(7, $submission->final_grade['total']);
+        $this->assertSame(['criteria' => $suggestion['criteria'], 'total' => 9], $submission->final_grade);
         $this->assertSame($teacher->id, $submission->approved_by);
         $this->actingAs($student)->get(route('student.submissions.show', $submission))->assertOk()
-            ->assertSee('Öğretmenin geri bildirimi.')->assertDontSee('Öneri geri bildirimi.');
+            ->assertSeeText('9 / 10 puan')->assertSee('Öneri geri bildirimi.');
+    }
+
+    public function test_teacher_can_reset_and_regenerate_an_unpublished_ai_result(): void
+    {
+        config(['services.openai.key' => 'test-key']);
+        $teacher = $this->teacher();
+        $submission = $this->submission($this->exam($teacher), User::factory()->create());
+        $answer = $submission->answer;
+        $definition = ['criterion_id' => 1, 'points' => 4, 'feedback' => 'Tanım doğru.'];
+        Http::preventStrayRequests();
+        Http::fakeSequence(self::RESPONSES_URL)
+            ->push($this->openAiBody([$definition, ['criterion_id' => 2, 'points' => 5, 'feedback' => 'İlk öneri.']]))
+            ->push($this->openAiBody([$definition, ['criterion_id' => 2, 'points' => 3, 'feedback' => 'Yeni öneri.']]));
+
+        $this->actingAs($teacher);
+        $review = Livewire::test(ReviewSubmission::class, ['submission' => $submission])
+            ->call('requestSuggestion')->assertSee('İlk öneri.')->assertSee('Öneriyi sil');
+
+        $stalePublisher = Livewire::test(ReviewSubmission::class, ['submission' => $submission->refresh()]);
+        $staleReset = Livewire::test(ReviewSubmission::class, ['submission' => $submission]);
+
+        $review->call('resetSuggestion')->assertHasNoErrors()
+            ->assertSee('Yapay zekâ önerisi al')
+            ->assertDontSee('İlk öneri.')
+            ->assertDontSee('Notu yayımla');
+        $this->assertNull($submission->refresh()->ai_suggestion);
+        $this->assertSame($answer, $submission->answer);
+
+        $review->call('requestSuggestion')->assertSee('Yeni öneri.')->assertSee('Notu yayımla');
+        Http::assertSentCount(2);
+
+        $stalePublisher->call('publish')->assertHasErrors(['grade']);
+        $staleReset->call('resetSuggestion')->assertHasErrors(['grade']);
+        $this->assertNull($submission->refresh()->published_at);
+        $this->assertSame(7, $submission->ai_suggestion['total']);
+
+        $review->call('publish')->assertHasNoErrors()->assertRedirect();
+        $publishedReview = Livewire::test(ReviewSubmission::class, ['submission' => $submission->refresh()]);
+        $publishedReview->assertDontSee('Öneriyi sil')
+            ->call('resetSuggestion')->assertHasErrors(['grade']);
+        $this->assertSame(7, $submission->refresh()->ai_suggestion['total']);
+        $this->assertSame(7, $submission->final_grade['total']);
+    }
+
+    public function test_a_grade_published_before_the_ai_only_flow_remains_visible(): void
+    {
+        $teacher = $this->teacher();
+        $student = User::factory()->create();
+        $submission = $this->submission($this->exam($teacher), $student);
+        $submission->publish([
+            'criteria' => [
+                ['criterion_id' => 1, 'points' => 4, 'feedback' => 'Tanım doğru.'],
+                ['criterion_id' => 2, 'points' => 3, 'feedback' => 'Örnek geliştirilebilir.'],
+            ],
+            'total' => 7,
+        ], $teacher);
+
+        $this->actingAs($teacher)->get(route('teacher.submissions.review', $submission))->assertOk()
+            ->assertSee('Yayımlanan değerlendirme')->assertSeeText('7 / 10 puan')
+            ->assertSee('Örnek geliştirilebilir.')->assertDontSee('Yapay zekâ önerisi al');
+        $this->actingAs($student)->get(route('student.submissions.show', $submission))->assertOk()
+            ->assertSeeText('7 / 10 puan')->assertSee('Örnek geliştirilebilir.');
     }
 
     #[DataProvider('invalidSuggestions')]
@@ -294,7 +386,7 @@ class GradingFlowTest extends TestCase
         ];
     }
 
-    public function test_teacher_can_publish_manually_after_a_failed_openai_request(): void
+    public function test_a_failed_openai_request_leaves_the_submission_unpublished(): void
     {
         config(['services.openai.key' => 'test-key']);
         $teacher = $this->teacher();
@@ -303,11 +395,13 @@ class GradingFlowTest extends TestCase
         Http::fake([self::RESPONSES_URL => Http::response(['error' => 'unavailable'], 503)]);
 
         $this->actingAs($teacher);
-        $this->grade($submission, '4', '5')->call('requestSuggestion')->assertSee('Öneri alınamadı')
-            ->call('publish')->assertHasNoErrors()->assertRedirect();
+        Livewire::test(ReviewSubmission::class, ['submission' => $submission])
+            ->call('requestSuggestion')->assertSee('Öneri alınamadı')
+            ->assertDontSee('Öneri kaydedildi.')->assertDontSee('Notu yayımla')
+            ->call('publish')->assertHasErrors(['grade']);
         $this->assertNull($submission->refresh()->ai_suggestion);
-        $this->assertSame(9, $submission->final_grade['total']);
-        $this->assertSame($teacher->id, $submission->approved_by);
+        $this->assertNull($submission->final_grade);
+        $this->assertNull($submission->published_at);
     }
 
     public function test_a_connection_failure_or_refusal_allows_the_teacher_to_retry(): void
@@ -382,12 +476,5 @@ class GradingFlowTest extends TestCase
             'student_id' => $student->id,
             'answer' => 'Öğrencinin özel cevabı.',
         ]);
-    }
-
-    private function grade(Submission $submission, string $first, string $second): Testable
-    {
-        return Livewire::test(ReviewSubmission::class, ['submission' => $submission])
-            ->set('grade.1.points', $first)->set('grade.1.feedback', 'Tanım doğru.')
-            ->set('grade.2.points', $second)->set('grade.2.feedback', 'Örneği daha ayrıntılı açıklayın.');
     }
 }

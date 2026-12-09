@@ -11,8 +11,10 @@
 
     <div class="review-columns">
         <section class="card stack">
-            <h2>Cevabınız</h2>
+            <h2>Yazılı soru</h2>
             <p class="preserve-text">{{ $prompt }}</p>
+
+            <h2>Cevabınız</h2>
             <div class="answer-block preserve-text">{{ $answer }}</div>
             <p class="muted">Teslim tarihi {{ $submittedAt->timezone('Europe/Istanbul')->format('d.m.Y H:i') }}</p>
         </section>
