@@ -2,24 +2,16 @@
 
 namespace Database\Seeders;
 
-use App\Enums\UserRole;
 use App\Models\Exam;
 use App\Models\User;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 
 class SampleExamSeeder extends Seeder
 {
-    private const TEACHER_EMAIL = 'ogretmen@sinav.test';
-
-    private const ACCOUNTS = [
-        self::TEACHER_EMAIL => ['Deniz Öğretmen', UserRole::Teacher],
-        'ogrenci@sinav.test' => ['Ece Öğrenci', UserRole::Student],
-    ];
-
     private const EXAMS = [
         'Örnek Sınav - Kimlik Doğrulama' => [
             'prompt' => 'Kimlik doğrulama nedir? Günlük hayattan bir örnek verin.',
@@ -46,12 +38,11 @@ class SampleExamSeeder extends Seeder
 
     public function run(): void
     {
-        $credentials = Cache::lock('exam-grading:sample-exam-seeder', 30)
-            ->block(5, fn () => DB::transaction(function (): array {
-                $credentials = [];
+        Cache::lock('exam-grading:sample-exam-seeder', 30)
+            ->block(5, fn () => DB::transaction(function (): void {
                 $accountIds = [];
 
-                foreach (self::ACCOUNTS as $email => [$name, $role]) {
+                foreach (DatabaseSeeder::DEMO_ACCOUNTS as [$name, $email, $password, $role]) {
                     $account = User::query()->firstOrNew(['email' => $email]);
 
                     if ($account->exists && $account->role !== $role) {
@@ -59,13 +50,13 @@ class SampleExamSeeder extends Seeder
                     }
 
                     if (! $account->exists) {
-                        $password = Str::password(20, symbols: false);
                         $account->name = $name;
                         $account->role = $role;
+                    }
+
+                    if (! $account->exists || ! Hash::check($password, $account->password)) {
                         $account->password = $password;
                         $account->save();
-
-                        $credentials[] = [$email, $password];
                     }
 
                     $accountIds[$email] = $account->id;
@@ -73,23 +64,13 @@ class SampleExamSeeder extends Seeder
 
                 foreach (self::EXAMS as $title => $question) {
                     $exam = Exam::query()->firstOrCreate([
-                        'teacher_id' => $accountIds[self::TEACHER_EMAIL],
+                        'teacher_id' => $accountIds[DatabaseSeeder::DEMO_TEACHER_EMAIL],
                         'title' => $title,
                     ]);
                     $exam->question()->firstOrCreate([], $question);
                 }
-
-                return $credentials;
             }));
 
-        if ($credentials !== []) {
-            $this->command?->table(['E-posta', 'Parola'], $credentials);
-        }
-
-        if (count($credentials) < count(self::ACCOUNTS)) {
-            $this->command?->line('Önceden oluşturulan hesaplarda mevcut parolalar geçerlidir.');
-        }
-
-        $this->command?->info('Üç örnek sınav hazır.');
+        $this->command?->info('Rapordaki demo hesapları ve üç örnek sınav hazır.');
     }
 }

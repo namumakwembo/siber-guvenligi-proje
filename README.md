@@ -12,4 +12,4 @@ Dağıtım tamamlandıktan sonra Forge **Commands** alanında çalıştırın.
 php artisan db:seed --class=SampleExamSeeder --force
 ```
 
-Komut `ogretmen@sinav.test` ve `ogrenci@sinav.test` hesaplarını ve üç adet 10 puanlık sınavı hazırlar. Yeni hesapların rastgele üretilen parolaları komut çıktısında görünür. Tekrar çalıştırıldığında mevcut parolalar ve sınavlar korunur.
+Komut, [proje raporundaki üç kurgusal hesabı](docs/project-report.md#kurulum-ve-demo) ve üç adet 10 puanlık sınavı hazırlar. Bu demo hesaplarının parolaları rapordaki değerlerle eşitlenir. Tekrar çalıştırıldığında sınavlar çoğalmaz.
