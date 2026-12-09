@@ -58,6 +58,51 @@ class SampleExamSeederTest extends TestCase
         $this->assertSame($teacher->password, $teacher->fresh()->password);
     }
 
+    public function test_it_can_seed_configured_accounts_without_a_terminal(): void
+    {
+        config(['sample-exams' => [
+            'teacher' => [
+                'email' => 'Teacher@Example.Test',
+                'name' => 'Deniz Öğretmen',
+                'password' => 'configured-teacher-password',
+            ],
+            'student' => [
+                'email' => 'student@example.test',
+                'name' => 'Ece Öğrenci',
+                'password' => 'configured-student-password',
+            ],
+        ]]);
+
+        $options = ['--class' => SampleExamSeeder::class, '--force' => true, '--no-interaction' => true];
+        $this->artisan('db:seed', $options)->assertSuccessful()->run();
+
+        $teacher = User::query()->where('email', 'teacher@example.test')->sole();
+        $student = User::query()->where('email', 'student@example.test')->sole();
+        $this->assertSame(UserRole::Teacher, $teacher->role);
+        $this->assertSame(UserRole::Student, $student->role);
+        $this->assertTrue(Hash::check('configured-teacher-password', $teacher->password));
+        $this->assertTrue(Hash::check('configured-student-password', $student->password));
+        $this->assertSame(3, Exam::query()->where('teacher_id', $teacher->id)->count());
+
+        config([
+            'sample-exams.teacher.password' => null,
+            'sample-exams.student.email' => null,
+        ]);
+        $this->artisan('db:seed', $options)->assertSuccessful()->run();
+
+        $this->assertDatabaseCount('exams', 3);
+        $this->assertDatabaseCount('users', 2);
+        $this->assertSame($teacher->password, $teacher->fresh()->password);
+    }
+
+    public function test_it_explains_how_to_supply_a_teacher_email_without_a_terminal(): void
+    {
+        $this->expectException(ValidationException::class);
+        $this->expectExceptionMessage('SAMPLE_TEACHER_EMAIL');
+
+        $this->artisan('db:seed', ['--class' => SampleExamSeeder::class, '--no-interaction' => true])->run();
+    }
+
     public function test_it_rejects_using_an_existing_student_as_the_teacher(): void
     {
         $student = User::factory()->create();

@@ -41,15 +41,34 @@ class SampleExamSeeder extends Seeder
 
     public function run(): void
     {
-        $teacherEmail = Str::lower(trim((string) $this->command?->ask('Öğretmen e-posta adresi')));
-        $teacher = $this->account($teacherEmail, 'Öğretmen', UserRole::Teacher);
+        $teacherSettings = config('sample-exams.teacher');
+        $studentSettings = config('sample-exams.student');
+        $useEnvironment = filled($teacherSettings['email']);
 
-        $studentEmail = Str::lower(trim((string) $this->command?->ask('Öğrenci e-posta adresi (atlamak için boş bırakın)')));
+        $teacherEmail = $teacherSettings['email'];
+
+        if (! $useEnvironment && ! $this->command?->option('no-interaction')) {
+            $teacherEmail = $this->command?->ask('Öğretmen e-posta adresi');
+        }
+
+        $teacherEmail = Str::lower(trim((string) $teacherEmail));
+
+        if ($teacherEmail === '') {
+            throw ValidationException::withMessages([
+                'email' => 'Öğretmen e-postasını SSH üzerinden girin veya ortam ayarına SAMPLE_TEACHER_EMAIL ekleyin.',
+            ]);
+        }
+
+        $teacher = $this->account($teacherEmail, 'Öğretmen', UserRole::Teacher, $useEnvironment ? $teacherSettings : null);
+
+        $studentEmail = $useEnvironment ? $studentSettings['email'] : $this->command?->ask('Öğrenci e-posta adresi (atlamak için boş bırakın)');
+        $studentEmail = Str::lower(trim((string) $studentEmail));
+
         if ($studentEmail === $teacherEmail) {
             throw ValidationException::withMessages(['email' => 'Öğretmen ve öğrenci için farklı e-posta adresleri kullanın.']);
         }
 
-        $student = $studentEmail === '' ? null : $this->account($studentEmail, 'Öğrenci', UserRole::Student);
+        $student = $studentEmail === '' ? null : $this->account($studentEmail, 'Öğrenci', UserRole::Student, $useEnvironment ? $studentSettings : null);
 
         Cache::lock('exam-grading:sample-exam-seeder', 30)->block(5, fn () => DB::transaction(function () use ($teacher, $student): void {
             foreach (array_filter([$teacher, $student]) as $account) {
@@ -67,7 +86,7 @@ class SampleExamSeeder extends Seeder
         $this->command?->info('Üç örnek sınav hazır.');
     }
 
-    private function account(string $email, string $label, UserRole $role): User
+    private function account(string $email, string $label, UserRole $role, ?array $settings): User
     {
         Validator::make(['email' => $email], ['email' => ['required', 'email', 'max:255']])->validate();
 
@@ -81,12 +100,24 @@ class SampleExamSeeder extends Seeder
             return $account;
         }
 
+        if ($settings === null) {
+            $settings = [
+                'name' => $this->command?->ask($label.' adı'),
+                'password' => $this->command?->secret($label.' parolası (en az 8 karakter)', false),
+            ];
+        }
+
+        $prefix = 'SAMPLE_'.Str::upper($role->value);
+
         $account->fill(Validator::make([
-            'name' => trim((string) $this->command?->ask($label.' adı')),
-            'password' => $this->command?->secret($label.' parolası (en az 8 karakter)', false),
+            'name' => trim((string) $settings['name']),
+            'password' => $settings['password'],
         ], [
             'name' => ['required', 'string', 'max:255'],
             'password' => ['required', 'string', Password::defaults()],
+        ], [
+            'name.required' => "{$label} adı için {$prefix}_NAME alanını doldurun.",
+            'password.required' => "{$label} parolası için {$prefix}_PASSWORD alanını doldurun.",
         ])->validate());
 
         $account->role = $role;
