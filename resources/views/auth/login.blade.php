@@ -1,7 +1,7 @@
 <x-layouts.app title="Giriş yap">
     <div class="login-layout">
         <div class="login-intro">
-            <h1>ChatGPT Entegreli Güvenli Sınav Değerlendirme Sistemi</h1>
+            <h1>{{ config('app.name') }}</h1>
             <p>Yazılı cevapları ölçüt bazında değerlendirin. Öğrenciler sonuçlarını öğretmen onayından sonra görür.</p>
         </div>
 
