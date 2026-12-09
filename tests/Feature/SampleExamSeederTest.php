@@ -7,6 +7,7 @@ use App\Models\Exam;
 use App\Models\User;
 use Database\Seeders\SampleExamSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
@@ -15,25 +16,21 @@ class SampleExamSeederTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_it_creates_accounts_and_sample_exams_and_can_be_run_again(): void
+    public function test_it_creates_demo_accounts_and_exams_without_input_and_preserves_them_on_retry(): void
     {
-        $options = ['--class' => SampleExamSeeder::class];
-        $this->artisan('db:seed', $options)
-            ->expectsQuestion('Öğretmen e-posta adresi', 'Teacher@Example.Test')
-            ->expectsQuestion('Öğretmen adı', 'Demo Teacher')
-            ->expectsQuestion('Öğretmen parolası (en az 8 karakter)', 'teacher-demo-password')
-            ->expectsQuestion('Öğrenci e-posta adresi (atlamak için boş bırakın)', 'student@example.test')
-            ->expectsQuestion('Öğrenci adı', 'Demo Student')
-            ->expectsQuestion('Öğrenci parolası (en az 8 karakter)', 'student-demo-password')
-            ->assertSuccessful()
-            ->run();
+        $options = ['--class' => SampleExamSeeder::class, '--force' => true, '--no-interaction' => true];
+        $this->assertSame(0, Artisan::call('db:seed', $options));
+        preg_match_all('/\|\s+([^\s|]+@sinav\.test)\s+\|\s+([A-Za-z0-9]{20})\s+\|/', Artisan::output(), $matches);
+        $passwords = array_combine($matches[1], $matches[2]);
+        $this->assertCount(2, $passwords);
+        $this->assertCount(2, array_unique($passwords));
 
-        $teacher = User::query()->where('email', 'teacher@example.test')->sole();
-        $student = User::query()->where('email', 'student@example.test')->sole();
+        $teacher = User::query()->where('email', 'ogretmen@sinav.test')->sole();
+        $student = User::query()->where('email', 'ogrenci@sinav.test')->sole();
         $this->assertSame(UserRole::Teacher, $teacher->role);
         $this->assertSame(UserRole::Student, $student->role);
-        $this->assertTrue(Hash::check('teacher-demo-password', $teacher->password));
-        $this->assertTrue(Hash::check('student-demo-password', $student->password));
+        $this->assertTrue(Hash::check($passwords[$teacher->email], $teacher->password));
+        $this->assertTrue(Hash::check($passwords[$student->email], $student->password));
 
         $exams = Exam::query()->with('question')->get();
         $this->assertCount(3, $exams);
@@ -45,79 +42,32 @@ class SampleExamSeederTest extends TestCase
         $question = $exams->first()->question;
         $question->update(['prompt' => 'Öğretmenin güncel sorusu.']);
 
-        $this->artisan('db:seed', $options)
-            ->expectsQuestion('Öğretmen e-posta adresi', $teacher->email)
-            ->expectsQuestion('Öğrenci e-posta adresi (atlamak için boş bırakın)', '')
-            ->assertSuccessful()
-            ->run();
+        $this->assertSame(0, Artisan::call('db:seed', $options));
+        foreach ($passwords as $password) {
+            $this->assertStringNotContainsString($password, Artisan::output());
+        }
 
         $this->assertDatabaseCount('users', 2);
         $this->assertDatabaseCount('exams', 3);
         $this->assertDatabaseCount('questions', 3);
         $this->assertSame('Öğretmenin güncel sorusu.', $question->fresh()->prompt);
         $this->assertSame($teacher->password, $teacher->fresh()->password);
+        $this->assertSame($student->password, $student->fresh()->password);
     }
 
-    public function test_it_can_seed_configured_accounts_without_a_terminal(): void
+    public function test_it_preserves_an_existing_accounts_role(): void
     {
-        config(['sample-exams' => [
-            'teacher' => [
-                'email' => 'Teacher@Example.Test',
-                'name' => 'Deniz Öğretmen',
-                'password' => 'configured-teacher-password',
-            ],
-            'student' => [
-                'email' => 'student@example.test',
-                'name' => 'Ece Öğrenci',
-                'password' => 'configured-student-password',
-            ],
-        ]]);
-
-        $options = ['--class' => SampleExamSeeder::class, '--force' => true, '--no-interaction' => true];
-        $this->artisan('db:seed', $options)->assertSuccessful()->run();
-
-        $teacher = User::query()->where('email', 'teacher@example.test')->sole();
-        $student = User::query()->where('email', 'student@example.test')->sole();
-        $this->assertSame(UserRole::Teacher, $teacher->role);
-        $this->assertSame(UserRole::Student, $student->role);
-        $this->assertTrue(Hash::check('configured-teacher-password', $teacher->password));
-        $this->assertTrue(Hash::check('configured-student-password', $student->password));
-        $this->assertSame(3, Exam::query()->where('teacher_id', $teacher->id)->count());
-
-        config([
-            'sample-exams.teacher.password' => null,
-            'sample-exams.student.email' => null,
-        ]);
-        $this->artisan('db:seed', $options)->assertSuccessful()->run();
-
-        $this->assertDatabaseCount('exams', 3);
-        $this->assertDatabaseCount('users', 2);
-        $this->assertSame($teacher->password, $teacher->fresh()->password);
-    }
-
-    public function test_it_explains_how_to_supply_a_teacher_email_without_a_terminal(): void
-    {
-        $this->expectException(ValidationException::class);
-        $this->expectExceptionMessage('SAMPLE_TEACHER_EMAIL');
-
-        $this->artisan('db:seed', ['--class' => SampleExamSeeder::class, '--no-interaction' => true])->run();
-    }
-
-    public function test_it_rejects_using_an_existing_student_as_the_teacher(): void
-    {
-        $student = User::factory()->create();
+        $user = User::factory()->create(['email' => 'ogretmen@sinav.test']);
 
         try {
-            $this->artisan('db:seed', ['--class' => SampleExamSeeder::class])
-                ->expectsQuestion('Öğretmen e-posta adresi', $student->email)
-                ->run();
-
+            Artisan::call('db:seed', ['--class' => SampleExamSeeder::class]);
             $this->fail('The seeder accepted a student as the teacher.');
         } catch (ValidationException $exception) {
-            $this->assertSame(['Bu e-posta adresi farklı bir role ait.'], $exception->errors()['email']);
+            $this->assertSame(['ogretmen@sinav.test adresi farklı bir role ait.'], $exception->errors()['email']);
         }
 
-        $this->assertSame(UserRole::Student, $student->fresh()->role);
+        $this->assertSame(UserRole::Student, $user->fresh()->role);
+        $this->assertDatabaseCount('users', 1);
         $this->assertDatabaseCount('exams', 0);
     }
 }

@@ -8,13 +8,18 @@ use App\Models\User;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
-use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
 
 class SampleExamSeeder extends Seeder
 {
+    private const TEACHER_EMAIL = 'ogretmen@sinav.test';
+
+    private const ACCOUNTS = [
+        self::TEACHER_EMAIL => ['Deniz Öğretmen', UserRole::Teacher],
+        'ogrenci@sinav.test' => ['Ece Öğrenci', UserRole::Student],
+    ];
+
     private const EXAMS = [
         'Örnek Sınav - Kimlik Doğrulama' => [
             'prompt' => 'Kimlik doğrulama nedir? Günlük hayattan bir örnek verin.',
@@ -41,87 +46,50 @@ class SampleExamSeeder extends Seeder
 
     public function run(): void
     {
-        $teacherSettings = config('sample-exams.teacher');
-        $studentSettings = config('sample-exams.student');
-        $useEnvironment = filled($teacherSettings['email']);
+        $credentials = Cache::lock('exam-grading:sample-exam-seeder', 30)
+            ->block(5, fn () => DB::transaction(function (): array {
+                $credentials = [];
+                $accountIds = [];
 
-        $teacherEmail = $teacherSettings['email'];
+                foreach (self::ACCOUNTS as $email => [$name, $role]) {
+                    $account = User::query()->firstOrNew(['email' => $email]);
 
-        if (! $useEnvironment && ! $this->command?->option('no-interaction')) {
-            $teacherEmail = $this->command?->ask('Öğretmen e-posta adresi');
-        }
+                    if ($account->exists && $account->role !== $role) {
+                        throw ValidationException::withMessages(['email' => "{$email} adresi farklı bir role ait."]);
+                    }
 
-        $teacherEmail = Str::lower(trim((string) $teacherEmail));
+                    if (! $account->exists) {
+                        $password = Str::password(20, symbols: false);
+                        $account->name = $name;
+                        $account->role = $role;
+                        $account->password = $password;
+                        $account->save();
 
-        if ($teacherEmail === '') {
-            throw ValidationException::withMessages([
-                'email' => 'Öğretmen e-postasını SSH üzerinden girin veya ortam ayarına SAMPLE_TEACHER_EMAIL ekleyin.',
-            ]);
-        }
+                        $credentials[] = [$email, $password];
+                    }
 
-        $teacher = $this->account($teacherEmail, 'Öğretmen', UserRole::Teacher, $useEnvironment ? $teacherSettings : null);
-
-        $studentEmail = $useEnvironment ? $studentSettings['email'] : $this->command?->ask('Öğrenci e-posta adresi (atlamak için boş bırakın)');
-        $studentEmail = Str::lower(trim((string) $studentEmail));
-
-        if ($studentEmail === $teacherEmail) {
-            throw ValidationException::withMessages(['email' => 'Öğretmen ve öğrenci için farklı e-posta adresleri kullanın.']);
-        }
-
-        $student = $studentEmail === '' ? null : $this->account($studentEmail, 'Öğrenci', UserRole::Student, $useEnvironment ? $studentSettings : null);
-
-        Cache::lock('exam-grading:sample-exam-seeder', 30)->block(5, fn () => DB::transaction(function () use ($teacher, $student): void {
-            foreach (array_filter([$teacher, $student]) as $account) {
-                if (! $account->exists) {
-                    $account->save();
+                    $accountIds[$email] = $account->id;
                 }
-            }
 
-            foreach (self::EXAMS as $title => $question) {
-                $exam = Exam::query()->firstOrCreate(['teacher_id' => $teacher->id, 'title' => $title]);
-                $exam->question()->firstOrCreate([], $question);
-            }
-        }));
+                foreach (self::EXAMS as $title => $question) {
+                    $exam = Exam::query()->firstOrCreate([
+                        'teacher_id' => $accountIds[self::TEACHER_EMAIL],
+                        'title' => $title,
+                    ]);
+                    $exam->question()->firstOrCreate([], $question);
+                }
+
+                return $credentials;
+            }));
+
+        if ($credentials !== []) {
+            $this->command?->table(['E-posta', 'Parola'], $credentials);
+        }
+
+        if (count($credentials) < count(self::ACCOUNTS)) {
+            $this->command?->line('Önceden oluşturulan hesaplarda mevcut parolalar geçerlidir.');
+        }
 
         $this->command?->info('Üç örnek sınav hazır.');
-    }
-
-    private function account(string $email, string $label, UserRole $role, ?array $settings): User
-    {
-        Validator::make(['email' => $email], ['email' => ['required', 'email', 'max:255']])->validate();
-
-        $account = User::query()->firstOrNew(['email' => $email]);
-
-        if ($account->exists) {
-            if ($account->role !== $role) {
-                throw ValidationException::withMessages(['email' => 'Bu e-posta adresi farklı bir role ait.']);
-            }
-
-            return $account;
-        }
-
-        if ($settings === null) {
-            $settings = [
-                'name' => $this->command?->ask($label.' adı'),
-                'password' => $this->command?->secret($label.' parolası (en az 8 karakter)', false),
-            ];
-        }
-
-        $prefix = 'SAMPLE_'.Str::upper($role->value);
-
-        $account->fill(Validator::make([
-            'name' => trim((string) $settings['name']),
-            'password' => $settings['password'],
-        ], [
-            'name' => ['required', 'string', 'max:255'],
-            'password' => ['required', 'string', Password::defaults()],
-        ], [
-            'name.required' => "{$label} adı için {$prefix}_NAME alanını doldurun.",
-            'password.required' => "{$label} parolası için {$prefix}_PASSWORD alanını doldurun.",
-        ])->validate());
-
-        $account->role = $role;
-
-        return $account;
     }
 }
